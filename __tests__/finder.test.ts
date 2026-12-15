@@ -23,13 +23,69 @@ const tempDir = path.join(
 process.env['RUNNER_TOOL_CACHE'] = toolDir;
 process.env['RUNNER_TEMP'] = tempDir;
 
-import * as tc from '@actions/tool-cache';
-import * as core from '@actions/core';
-import * as finder from '../src/find-python';
-import * as installer from '../src/install-python';
-import * as utils from '../src/utils';
+// Mock @actions modules
+jest.unstable_mockModule('@actions/core', () => ({
+  info: jest.fn(),
+  warning: jest.fn(),
+  debug: jest.fn(),
+  error: jest.fn(),
+  notice: jest.fn(),
+  setFailed: jest.fn(),
+  setOutput: jest.fn(),
+  getInput: jest.fn(),
+  getBooleanInput: jest.fn(),
+  getMultilineInput: jest.fn(),
+  addPath: jest.fn(),
+  exportVariable: jest.fn(),
+  saveState: jest.fn(),
+  getState: jest.fn(),
+  setSecret: jest.fn(),
+  isDebug: jest.fn(() => false),
+  startGroup: jest.fn(),
+  endGroup: jest.fn(),
+  group: jest.fn((_name: string, fn: () => Promise<unknown>) => fn()),
+  toPlatformPath: jest.fn((p: string) => p),
+  toWin32Path: jest.fn((p: string) => p),
+  toPosixPath: jest.fn((p: string) => p)
+}));
 
-import manifestData from './data/versions-manifest.json';
+const osModule = await import('os');
+jest.unstable_mockModule('os', () => ({
+  ...osModule,
+  platform: () => os.platform()
+}));
+
+// Pre-import real @actions/tool-cache before any mocks
+const realTc = await import('@actions/tool-cache');
+
+jest.unstable_mockModule('@actions/tool-cache', () => ({
+  ...realTc,
+  find: jest.fn(realTc.find),
+  getManifestFromRepo: jest.fn()
+}));
+
+jest.unstable_mockModule('@actions/exec', () => ({
+  exec: jest.fn(),
+  getExecOutput: jest.fn()
+}));
+
+// Pre-import real install-python AFTER all its dependency mocks are registered
+// so it captures the mocked @actions/tool-cache, @actions/core, @actions/exec
+const realInstaller = await import('../src/install-python.js');
+
+// Mock local install-python module - keep real getManifest/findReleaseFromManifest
+jest.unstable_mockModule('../src/install-python.js', () => ({
+  ...realInstaller,
+  installCpythonFromRelease: jest.fn()
+}));
+
+// Dynamic imports after mocking
+const core = await import('@actions/core');
+const tc = await import('@actions/tool-cache');
+const finder = await import('../src/find-python.js');
+const installer = await import('../src/install-python.js');
+
+import manifestData from './data/versions-manifest.json' with {type: 'json'};
 
 describe('Windows x64 CPython debug builds', () => {
   const version = '3.13.1';
@@ -53,6 +109,22 @@ describe('Windows x64 CPython debug builds', () => {
   };
   const previousToolCache = process.env.RUNNER_TOOL_CACHE;
   let cacheDir: string;
+  let useCpythonVersion: typeof finder.useCpythonVersion;
+
+  async function loadFinder(platform: NodeJS.Platform) {
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', {
+      ...descriptor,
+      value: platform
+    });
+    try {
+      await jest.isolateModulesAsync(async () => {
+        ({useCpythonVersion} = await import('../src/find-python.js'));
+      });
+    } finally {
+      Object.defineProperty(process, 'platform', descriptor);
+    }
+  }
 
   function cachePython(arch: string, executable = 'python.exe') {
     const installDir = path.join(cacheDir, 'Python', version, arch);
@@ -62,25 +134,21 @@ describe('Windows x64 CPython debug builds', () => {
     return installDir;
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-python-debug-'));
     process.env.RUNNER_TOOL_CACHE = cacheDir;
-    jest.replaceProperty(utils, 'IS_WINDOWS', true);
-    jest.replaceProperty(utils, 'IS_LINUX', false);
+    await loadFinder('win32');
     jest.spyOn(os, 'platform').mockReturnValue('win32');
     jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    jest.spyOn(core, 'getInput').mockReturnValue('');
-    jest.spyOn(core, 'setOutput').mockImplementation(() => {});
-    jest.spyOn(core, 'addPath').mockImplementation(() => {});
-    jest.spyOn(core, 'exportVariable').mockImplementation(() => {});
+    jest.mocked(core.getInput).mockReturnValue('');
     jest
-      .spyOn(tc, 'getManifestFromRepo')
+      .mocked(tc.getManifestFromRepo)
       .mockResolvedValue([
         {...release, version: '3.13.2', files: [releaseFile]},
         release
       ]);
     jest
-      .spyOn(installer, 'installCpythonFromRelease')
+      .mocked(installer.installCpythonFromRelease)
       .mockImplementation(async ({files}) => {
         cachePython(files[0].arch);
       });
@@ -100,7 +168,7 @@ describe('Windows x64 CPython debug builds', () => {
       const file = debug ? debugFile : releaseFile;
       const installDir = path.join(cacheDir, 'Python', version, file.arch);
       await expect(
-        finder.useCpythonVersion(
+        useCpythonVersion(
           debug ? '3.13' : version,
           'x64',
           true,
@@ -129,15 +197,7 @@ describe('Windows x64 CPython debug builds', () => {
   it('uses a warm debug cache without a download or environment updates', async () => {
     cachePython('x64');
     const installDir = cachePython('x64-debug');
-    await finder.useCpythonVersion(
-      version,
-      'x64',
-      false,
-      false,
-      false,
-      false,
-      true
-    );
+    await useCpythonVersion(version, 'x64', false, false, false, false, true);
 
     expect(tc.getManifestFromRepo).not.toHaveBeenCalled();
     expect(installer.installCpythonFromRelease).not.toHaveBeenCalled();
@@ -155,7 +215,7 @@ describe('Windows x64 CPython debug builds', () => {
       .mocked(tc.getManifestFromRepo)
       .mockResolvedValue([{...release, files: [releaseFile]}]);
     await expect(
-      finder.useCpythonVersion(version, 'x64', true, true, false, false, true)
+      useCpythonVersion(version, 'x64', true, true, false, false, true)
     ).rejects.toThrow('No Windows x64 CPython debug build matched');
     expect(installer.installCpythonFromRelease).not.toHaveBeenCalled();
     expect(core.setOutput).not.toHaveBeenCalled();
@@ -165,7 +225,7 @@ describe('Windows x64 CPython debug builds', () => {
   it('rejects a debug cache entry without python.exe before changing the environment or publishing outputs', async () => {
     cachePython('x64-debug', 'python_d.exe');
     await expect(
-      finder.useCpythonVersion(version, 'x64', true, false, false, false, true)
+      useCpythonVersion(version, 'x64', true, false, false, false, true)
     ).rejects.toThrow(/debug build is missing .*python\.exe/);
     expect(core.addPath).not.toHaveBeenCalled();
     expect(core.exportVariable).not.toHaveBeenCalled();
@@ -181,17 +241,9 @@ describe('Windows x64 CPython debug builds', () => {
   ])(
     'rejects unsupported requests (%s, %s, %s, %s, %s)',
     async (windows, arch, spec, freethreaded, debug, message) => {
-      jest.replaceProperty(utils, 'IS_WINDOWS', windows);
+      if (!windows) await loadFinder('linux');
       await expect(
-        finder.useCpythonVersion(
-          spec,
-          arch,
-          true,
-          true,
-          false,
-          freethreaded,
-          debug
-        )
+        useCpythonVersion(spec, arch, true, true, false, freethreaded, debug)
       ).rejects.toThrow(message);
       expect(tc.getManifestFromRepo).not.toHaveBeenCalled();
     }

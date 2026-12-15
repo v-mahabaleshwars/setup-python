@@ -144,7 +144,7 @@ export async function useCpythonVersion(
   if (!installDir) {
     if (debugBuild) {
       throw new Error(
-        `No Windows x64 CPython debug build matched '${version}' in the tool cache or manifest: ${installer.MANIFEST_URL}`
+        `No Windows x64 CPython debug build matched '${version}' in the tool cache or manifest: ${installer.getManifestUrl()}`
       );
     }
     const osInfo = await getOSInfo();
