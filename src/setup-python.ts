@@ -142,10 +142,19 @@ async function run() {
     const checkLatest = core.getBooleanInput('check-latest');
     const allowPreReleases = core.getBooleanInput('allow-prereleases');
     const freethreaded = core.getBooleanInput('freethreaded');
-    const includeDebug = core.getBooleanInput('include-debug');
-    const includeDev = core.getBooleanInput('include-dev');
-    const includeLib = core.getBooleanInput('include-lib');
-    const compileAll = core.getBooleanInput('compile-all');
+    const debugBuild = core.getBooleanInput('windows-debug-build');
+
+    if (
+      debugBuild &&
+      (!versions.length ||
+        versions.some(
+          version => isPyPyVersion(version) || isGraalPyVersion(version)
+        ))
+    ) {
+      throw new Error(
+        'windows-debug-build requires at least one CPython version and does not support PyPy or GraalPy.'
+      );
+    }
 
     if (versions.length) {
       let pythonVersion = '';
@@ -188,10 +197,7 @@ async function run() {
             checkLatest,
             allowPreReleases,
             freethreaded,
-            includeDebug,
-            includeDev,
-            includeLib,
-            compileAll
+            debugBuild
           );
           pythonVersion = installed.version;
           core.info(`Successfully set up ${installed.impl} (${pythonVersion})`);
@@ -200,7 +206,10 @@ async function run() {
       core.endGroup();
       const cache = core.getInput('cache');
       if (cache && isCacheFeatureAvailable()) {
-        await cacheDependencies(cache, pythonVersion);
+        await cacheDependencies(
+          cache,
+          debugBuild ? `${pythonVersion}-windows-debug` : pythonVersion
+        );
       }
     } else {
       core.warning(

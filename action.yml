@@ -29,6 +29,9 @@ inputs:
   freethreaded:
     description: "When 'true', use the freethreaded version of Python."
     default: false
+  windows-debug-build:
+    description: "Selects a Windows x64 CPython debug build. Requires a matching debug distribution."
+    default: false
   pip-version:
     description: "Used to specify the version of pip to install with the Python. Supported format: major[.minor][.patch]."
 outputs:

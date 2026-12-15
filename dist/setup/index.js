@@ -95983,6 +95983,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.pythonVersionToSemantic = exports.desugarVersion = exports.useCpythonVersion = void 0;
+const fs = __importStar(__nccwpck_require__(9896));
 const os = __importStar(__nccwpck_require__(857));
 const path = __importStar(__nccwpck_require__(6928));
 const utils_1 = __nccwpck_require__(1798);
@@ -96025,9 +96026,9 @@ function installPip(pythonLocation) {
         }
     });
 }
-function useCpythonVersion(version, architecture, updateEnvironment, checkLatest, allowPreReleases, freethreaded) {
-    return __awaiter(this, void 0, void 0, function* () {
-        var _a;
+function useCpythonVersion(version_1, architecture_1, updateEnvironment_1, checkLatest_1, allowPreReleases_1, freethreaded_1) {
+    return __awaiter(this, arguments, void 0, function* (version, architecture, updateEnvironment, checkLatest, allowPreReleases, freethreaded, debugBuild = false) {
+        var _a, _b;
         let manifest = null;
         const { version: desugaredVersionSpec, freethreaded: versionFreethreaded } = desugarVersion(version);
         let semanticVersionSpec = pythonVersionToSemantic(desugaredVersionSpec, allowPreReleases);
@@ -96036,7 +96037,19 @@ function useCpythonVersion(version, architecture, updateEnvironment, checkLatest
             freethreaded = true;
         }
         core.debug(`Semantic version spec of ${version} is ${semanticVersionSpec}`);
-        if (freethreaded) {
+        if (debugBuild) {
+            if (!utils_1.IS_WINDOWS || architecture !== 'x64') {
+                throw new Error('windows-debug-build requires Windows and architecture x64.');
+            }
+            if (freethreaded) {
+                throw new Error('windows-debug-build does not support free-threaded CPython.');
+            }
+            architecture = 'x64-debug';
+        }
+        else if (architecture === 'x64-debug') {
+            throw new Error('To select a Windows x64 CPython debug build, use architecture: x64 and windows-debug-build: true.');
+        }
+        else if (freethreaded) {
             // Free threaded versions use an architecture suffix like `x64-freethreaded`
             core.debug(`Using freethreaded version of ${semanticVersionSpec}`);
             architecture += '-freethreaded';
@@ -96063,6 +96076,9 @@ function useCpythonVersion(version, architecture, updateEnvironment, checkLatest
             }
         }
         if (!installDir) {
+            if (debugBuild) {
+                throw new Error(`No Windows x64 CPython debug build matched '${version}' in the tool cache or manifest: ${installer.MANIFEST_URL}`);
+            }
             const osInfo = yield (0, utils_1.getOSInfo)();
             const msg = [
                 `The version '${version}' with architecture '${architecture}' was not found for ${osInfo
@@ -96078,6 +96094,10 @@ function useCpythonVersion(version, architecture, updateEnvironment, checkLatest
         const _binDir = binDir(installDir);
         const binaryExtension = utils_1.IS_WINDOWS ? '.exe' : '';
         const pythonPath = path.join(utils_1.IS_WINDOWS ? installDir : _binDir, `python${binaryExtension}`);
+        if (debugBuild &&
+            !((_b = fs.statSync(pythonPath, { throwIfNoEntry: false })) === null || _b === void 0 ? void 0 : _b.isFile())) {
+            throw new Error(`The Windows x64 CPython debug build is missing ${pythonPath}.`);
+        }
         if (updateEnvironment) {
             core.exportVariable('pythonLocation', installDir);
             core.exportVariable('PKG_CONFIG_PATH', installDir + '/lib/pkgconfig');
@@ -96958,6 +96978,12 @@ function run() {
             const checkLatest = core.getBooleanInput('check-latest');
             const allowPreReleases = core.getBooleanInput('allow-prereleases');
             const freethreaded = core.getBooleanInput('freethreaded');
+            const debugBuild = core.getBooleanInput('windows-debug-build');
+            if (debugBuild &&
+                (!versions.length ||
+                    versions.some(version => isPyPyVersion(version) || isGraalPyVersion(version)))) {
+                throw new Error('windows-debug-build requires at least one CPython version and does not support PyPy or GraalPy.');
+            }
             if (versions.length) {
                 let pythonVersion = '';
                 const arch = core.getInput('architecture') || os.arch();
@@ -96978,7 +97004,7 @@ function run() {
                         if (version.startsWith('2')) {
                             core.warning('The support for python 2.7 was removed on June 19, 2023. Related issue: https://github.com/actions/setup-python/issues/672');
                         }
-                        const installed = yield finder.useCpythonVersion(version, arch, updateEnvironment, checkLatest, allowPreReleases, freethreaded);
+                        const installed = yield finder.useCpythonVersion(version, arch, updateEnvironment, checkLatest, allowPreReleases, freethreaded, debugBuild);
                         pythonVersion = installed.version;
                         core.info(`Successfully set up ${installed.impl} (${pythonVersion})`);
                     }
@@ -96986,7 +97012,7 @@ function run() {
                 core.endGroup();
                 const cache = core.getInput('cache');
                 if (cache && (0, utils_1.isCacheFeatureAvailable)()) {
-                    yield cacheDependencies(cache, pythonVersion);
+                    yield cacheDependencies(cache, debugBuild ? `${pythonVersion}-windows-debug` : pythonVersion);
                 }
             }
             else {

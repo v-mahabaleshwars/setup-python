@@ -23,8 +23,176 @@ import * as tc from '@actions/tool-cache';
 import * as core from '@actions/core';
 import * as finder from '../src/find-python';
 import * as installer from '../src/install-python';
+import * as utils from '../src/utils';
 
 import manifestData from './data/versions-manifest.json';
+
+describe('Windows x64 CPython debug builds', () => {
+  const version = '3.13.1';
+  const releaseFile = {
+    arch: 'x64',
+    platform: 'win32',
+    filename: 'python-release.zip',
+    download_url: 'https://example.com/python-release.zip'
+  };
+  const debugFile = {
+    ...releaseFile,
+    arch: 'x64-debug',
+    filename: 'python-debug.zip',
+    download_url: 'https://example.com/python-debug.zip'
+  };
+  const release = {
+    version,
+    stable: true,
+    release_url: 'https://example.com/python',
+    files: [releaseFile, debugFile]
+  };
+  const previousToolCache = process.env.RUNNER_TOOL_CACHE;
+  let cacheDir: string;
+
+  function cachePython(arch: string, executable = 'python.exe') {
+    const installDir = path.join(cacheDir, 'Python', version, arch);
+    fs.mkdirSync(installDir, {recursive: true});
+    fs.writeFileSync(`${installDir}.complete`, '');
+    fs.writeFileSync(path.join(installDir, executable), '');
+    return installDir;
+  }
+
+  beforeEach(() => {
+    cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-python-debug-'));
+    process.env.RUNNER_TOOL_CACHE = cacheDir;
+    jest.replaceProperty(utils, 'IS_WINDOWS', true);
+    jest.replaceProperty(utils, 'IS_LINUX', false);
+    jest.spyOn(os, 'platform').mockReturnValue('win32');
+    jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    jest.spyOn(core, 'getInput').mockReturnValue('');
+    jest.spyOn(core, 'setOutput').mockImplementation(() => {});
+    jest.spyOn(core, 'addPath').mockImplementation(() => {});
+    jest.spyOn(core, 'exportVariable').mockImplementation(() => {});
+    jest
+      .spyOn(tc, 'getManifestFromRepo')
+      .mockResolvedValue([
+        {...release, version: '3.13.2', files: [releaseFile]},
+        release
+      ]);
+    jest
+      .spyOn(installer, 'installCpythonFromRelease')
+      .mockImplementation(async ({files}) => {
+        cachePython(files[0].arch);
+      });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    process.env.RUNNER_TOOL_CACHE = previousToolCache;
+    fs.rmSync(cacheDir, {recursive: true});
+  });
+
+  it.each([
+    ['release then debug', [false, true]],
+    ['debug then release', [true, false]]
+  ])('selects separate packages and caches: %s', async (_order, modes) => {
+    for (const debug of modes) {
+      const file = debug ? debugFile : releaseFile;
+      const installDir = path.join(cacheDir, 'Python', version, file.arch);
+      await expect(
+        finder.useCpythonVersion(
+          debug ? '3.13' : version,
+          'x64',
+          true,
+          true,
+          false,
+          false,
+          debug
+        )
+      ).resolves.toEqual({impl: 'CPython', version});
+      expect(installer.installCpythonFromRelease).toHaveBeenLastCalledWith({
+        ...release,
+        files: [file]
+      });
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'python-path',
+        path.join(installDir, 'python.exe')
+      );
+      expect(core.setOutput).toHaveBeenCalledWith('python-version', version);
+      expect(core.addPath).toHaveBeenCalledWith(installDir);
+      jest.mocked(core.setOutput).mockClear();
+      jest.mocked(core.addPath).mockClear();
+    }
+    expect(installer.installCpythonFromRelease).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a warm debug cache without a download or environment updates', async () => {
+    cachePython('x64');
+    const installDir = cachePython('x64-debug');
+    await finder.useCpythonVersion(
+      version,
+      'x64',
+      false,
+      false,
+      false,
+      false,
+      true
+    );
+
+    expect(tc.getManifestFromRepo).not.toHaveBeenCalled();
+    expect(installer.installCpythonFromRelease).not.toHaveBeenCalled();
+    expect(core.setOutput).toHaveBeenCalledWith(
+      'python-path',
+      path.join(installDir, 'python.exe')
+    );
+    expect(core.addPath).not.toHaveBeenCalled();
+    expect(core.exportVariable).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to a release package or a warm release cache', async () => {
+    cachePython('x64');
+    jest
+      .mocked(tc.getManifestFromRepo)
+      .mockResolvedValue([{...release, files: [releaseFile]}]);
+    await expect(
+      finder.useCpythonVersion(version, 'x64', true, true, false, false, true)
+    ).rejects.toThrow('No Windows x64 CPython debug build matched');
+    expect(installer.installCpythonFromRelease).not.toHaveBeenCalled();
+    expect(core.setOutput).not.toHaveBeenCalled();
+    expect(core.addPath).not.toHaveBeenCalled();
+  });
+
+  it('rejects a debug cache entry without python.exe before changing the environment or publishing outputs', async () => {
+    cachePython('x64-debug', 'python_d.exe');
+    await expect(
+      finder.useCpythonVersion(version, 'x64', true, false, false, false, true)
+    ).rejects.toThrow(/debug build is missing .*python\.exe/);
+    expect(core.addPath).not.toHaveBeenCalled();
+    expect(core.exportVariable).not.toHaveBeenCalled();
+    expect(core.setOutput).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, 'x64', version, false, true, 'requires Windows'],
+    [true, 'arm64', version, false, true, 'architecture x64'],
+    [true, 'x64', version, true, true, 'does not support free-threaded'],
+    [true, 'x64', '3.13t', false, true, 'does not support free-threaded'],
+    [true, 'x64-debug', version, false, false, 'windows-debug-build: true']
+  ])(
+    'rejects unsupported requests (%s, %s, %s, %s, %s)',
+    async (windows, arch, spec, freethreaded, debug, message) => {
+      jest.replaceProperty(utils, 'IS_WINDOWS', windows);
+      await expect(
+        finder.useCpythonVersion(
+          spec,
+          arch,
+          true,
+          true,
+          false,
+          freethreaded,
+          debug
+        )
+      ).rejects.toThrow(message);
+      expect(tc.getManifestFromRepo).not.toHaveBeenCalled();
+    }
+  );
+});
 
 describe('Finder tests', () => {
   let writeSpy: jest.SpyInstance;

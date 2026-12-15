@@ -24,6 +24,121 @@ const mockedFsPromises = fs.promises as jest.Mocked<typeof fs.promises>;
 const mockedCore = core as jest.Mocked<typeof core>;
 const mockedGetCacheDistributor = getCacheDistributor as jest.Mock;
 
+describe('windows-debug-build input', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function runSetup(versions: string[], debugBuild: boolean) {
+    const actionCore = jest.mocked(await import('@actions/core'));
+    const cpython = await import('../src/find-python');
+    const pypy = await import('../src/find-pypy');
+    const graalpy = await import('../src/find-graalpy');
+    const utils = await import('../src/utils');
+    const cacheFactory = await import(
+      '../src/cache-distributions/cache-factory'
+    );
+    const restoreCache = jest.fn().mockResolvedValue(undefined);
+    const getDistributor = cacheFactory.getCacheDistributor as jest.Mock;
+    getDistributor.mockReturnValue({restoreCache});
+
+    actionCore.getMultilineInput.mockReturnValue(versions);
+    actionCore.getInput.mockImplementation(name => {
+      if (name === 'architecture') return 'x64';
+      if (name === 'cache') return 'pip';
+      return '';
+    });
+    actionCore.getBooleanInput.mockImplementation(name =>
+      name === 'windows-debug-build'
+        ? debugBuild
+        : name === 'update-environment'
+    );
+    const installCPython = jest
+      .spyOn(cpython, 'useCpythonVersion')
+      .mockResolvedValue({
+        impl: 'CPython',
+        version: '3.13.1'
+      });
+    const installPyPy = jest.spyOn(pypy, 'findPyPyVersion');
+    const installGraalPy = jest.spyOn(graalpy, 'findGraalPyVersion');
+    jest.spyOn(utils, 'isCacheFeatureAvailable').mockReturnValue(true);
+    jest
+      .spyOn((await import('fs')).default, 'existsSync')
+      .mockReturnValue(false);
+
+    const completed = new Promise<void>(resolve => {
+      actionCore.setFailed.mockImplementation(() => resolve());
+      actionCore.info.mockImplementation(message => {
+        if (message.startsWith('##[add-matcher]')) resolve();
+      });
+    });
+    await import('../src/setup-python');
+    await completed;
+
+    return {
+      actionCore,
+      installCPython,
+      installPyPy,
+      installGraalPy,
+      getDistributor,
+      restoreCache
+    };
+  }
+
+  it.each([
+    [true, '3.13.1-windows-debug'],
+    [false, '3.13.1']
+  ])(
+    'uses the dependency cache identity for debug mode %s',
+    async (debugBuild, identity) => {
+      await jest.isolateModulesAsync(async () => {
+        const {actionCore, installCPython, getDistributor, restoreCache} =
+          await runSetup(['3.13'], debugBuild);
+        expect(actionCore.setFailed).not.toHaveBeenCalled();
+        expect(installCPython).toHaveBeenCalledWith(
+          '3.13',
+          'x64',
+          true,
+          false,
+          false,
+          false,
+          debugBuild
+        );
+        expect(getDistributor).toHaveBeenCalledWith('pip', identity, undefined);
+        expect(restoreCache).toHaveBeenCalledTimes(1);
+      });
+    }
+  );
+
+  it.each([
+    {versions: []},
+    {versions: ['3.13', 'pypy3.10']},
+    {versions: ['3.13', 'graalpy-24.1']}
+  ])(
+    'rejects $versions before installing anything in debug mode',
+    async ({versions}) => {
+      await jest.isolateModulesAsync(async () => {
+        const {
+          actionCore,
+          installCPython,
+          installPyPy,
+          installGraalPy,
+          getDistributor
+        } = await runSetup(versions, true);
+        expect(actionCore.setFailed).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'windows-debug-build requires at least one CPython version'
+          )
+        );
+        expect(installCPython).not.toHaveBeenCalled();
+        expect(installPyPy).not.toHaveBeenCalled();
+        expect(installGraalPy).not.toHaveBeenCalled();
+        expect(getDistributor).not.toHaveBeenCalled();
+      });
+    }
+  );
+});
+
 describe('cacheDependencies', () => {
   const mockRestoreCache = jest.fn();
 

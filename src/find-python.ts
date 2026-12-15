@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {IS_WINDOWS, IS_LINUX, getOSInfo} from './utils';
@@ -53,7 +54,14 @@ async function installPip(pythonLocation: string) {
 }
 
 export async function useCpythonVersion(
-version: string, architecture: string, updateEnvironment: boolean, checkLatest: boolean, allowPreReleases: boolean, freethreaded: boolean, includeDebug?: boolean, includeDev?: boolean, includeLib?: boolean, compileAll?: boolean): Promise<InstalledVersion> {
+  version: string,
+  architecture: string,
+  updateEnvironment: boolean,
+  checkLatest: boolean,
+  allowPreReleases: boolean,
+  freethreaded: boolean,
+  debugBuild = false
+): Promise<InstalledVersion> {
   let manifest: tc.IToolRelease[] | null = null;
   const {version: desugaredVersionSpec, freethreaded: versionFreethreaded} =
     desugarVersion(version);
@@ -67,7 +75,23 @@ version: string, architecture: string, updateEnvironment: boolean, checkLatest: 
   }
   core.debug(`Semantic version spec of ${version} is ${semanticVersionSpec}`);
 
-  if (freethreaded) {
+  if (debugBuild) {
+    if (!IS_WINDOWS || architecture !== 'x64') {
+      throw new Error(
+        'windows-debug-build requires Windows and architecture x64.'
+      );
+    }
+    if (freethreaded) {
+      throw new Error(
+        'windows-debug-build does not support free-threaded CPython.'
+      );
+    }
+    architecture = 'x64-debug';
+  } else if (architecture === 'x64-debug') {
+    throw new Error(
+      'To select a Windows x64 CPython debug build, use architecture: x64 and windows-debug-build: true.'
+    );
+  } else if (freethreaded) {
     // Free threaded versions use an architecture suffix like `x64-freethreaded`
     core.debug(`Using freethreaded version of ${semanticVersionSpec}`);
     architecture += '-freethreaded';
@@ -117,6 +141,11 @@ version: string, architecture: string, updateEnvironment: boolean, checkLatest: 
   }
 
   if (!installDir) {
+    if (debugBuild) {
+      throw new Error(
+        `No Windows x64 CPython debug build matched '${version}' in the tool cache or manifest: ${installer.MANIFEST_URL}`
+      );
+    }
     const osInfo = await getOSInfo();
     const msg = [
       `The version '${version}' with architecture '${architecture}' was not found for ${
@@ -142,6 +171,14 @@ version: string, architecture: string, updateEnvironment: boolean, checkLatest: 
     IS_WINDOWS ? installDir : _binDir,
     `python${binaryExtension}`
   );
+  if (
+    debugBuild &&
+    !fs.statSync(pythonPath, {throwIfNoEntry: false})?.isFile()
+  ) {
+    throw new Error(
+      `The Windows x64 CPython debug build is missing ${pythonPath}.`
+    );
+  }
   if (updateEnvironment) {
     core.exportVariable('pythonLocation', installDir);
     core.exportVariable('PKG_CONFIG_PATH', installDir + '/lib/pkgconfig');

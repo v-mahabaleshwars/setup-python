@@ -6,6 +6,7 @@
     - [Matrix Testing](advanced-usage.md#matrix-testing)
 - [Using the python-version-file input](advanced-usage.md#using-the-python-version-file-input)
 - [Check latest version](advanced-usage.md#check-latest-version)
+- [Windows x64 CPython debug builds](advanced-usage.md#windows-x64-cpython-debug-builds)
 - [Caching packages](advanced-usage.md#caching-packages)
 - [Outputs and environment variables](advanced-usage.md#outputs-and-environment-variables)
     - [Outputs](advanced-usage.md#outputs)
@@ -327,6 +328,14 @@ steps:
 ```
 > Setting `check-latest` to `true` impacts performance as downloading `Python or PyPy` versions is slower than using cached versions.
 
+
+## Windows x64 CPython debug builds
+
+Set `windows-debug-build: true` to select a debug build of CPython on Windows. The default (`false`) preserves existing behavior. Use `architecture: x64` and specify a CPython version through `python-version` or a version file. Free-threaded CPython, PyPy, and GraalPy are not supported in debug mode.
+
+Debug mode requires a matching `win32` / `x64-debug` entry in the [versions manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json) or a preinstalled debug tool-cache entry. There is no fallback to a release build. The package must expose the actual debug interpreter as `python.exe` under `Python/<version>/x64-debug` in the tool cache. A release `python.exe` alongside `python_d.exe` does not meet this contract.
+
+`python-path` points to that `python.exe`, even when `update-environment: false`. The `python-version` output is unchanged, and dependency caches for debug and release builds are kept separate.
 
 ## Caching packages
 
