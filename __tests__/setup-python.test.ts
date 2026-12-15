@@ -35,9 +35,8 @@ describe('windows-debug-build input', () => {
     const pypy = await import('../src/find-pypy');
     const graalpy = await import('../src/find-graalpy');
     const utils = await import('../src/utils');
-    const cacheFactory = await import(
-      '../src/cache-distributions/cache-factory'
-    );
+    const cacheFactory =
+      await import('../src/cache-distributions/cache-factory');
     const restoreCache = jest.fn().mockResolvedValue(undefined);
     const getDistributor = cacheFactory.getCacheDistributor as jest.Mock;
     getDistributor.mockReturnValue({restoreCache});
