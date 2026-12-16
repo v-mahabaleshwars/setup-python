@@ -114,6 +114,8 @@ See examples of using `cache` and `cache-dependency-path` for `pipenv` and `poet
 - [Using the python-version input](docs/advanced-usage.md#using-the-python-version-input)
 - [Using the python-version-file input](docs/advanced-usage.md#using-the-python-version-file-input)
 - [Check latest version](docs/advanced-usage.md#check-latest-version)
+- [Windows x64 CPython debug builds](docs/advanced-usage.md#windows-x64-cpython-debug-builds)
+- [Windows CPython standard-library precompilation](docs/advanced-usage.md#windows-cpython-standard-library-precompilation)
 - [Caching packages](docs/advanced-usage.md#caching-packages)
 - [Outputs and environment variables](docs/advanced-usage.md#outputs-and-environment-variables)
 - [Available versions of Python, PyPy and GraalPy](docs/advanced-usage.md#available-versions-of-python-pypy-and-graalpy)

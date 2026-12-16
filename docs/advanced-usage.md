@@ -6,6 +6,8 @@
     - [Matrix Testing](advanced-usage.md#matrix-testing)
 - [Using the python-version-file input](advanced-usage.md#using-the-python-version-file-input)
 - [Check latest version](advanced-usage.md#check-latest-version)
+- [Windows x64 CPython debug builds](advanced-usage.md#windows-x64-cpython-debug-builds)
+- [Windows CPython standard-library precompilation](advanced-usage.md#windows-cpython-standard-library-precompilation)
 - [Caching packages](advanced-usage.md#caching-packages)
 - [Outputs and environment variables](advanced-usage.md#outputs-and-environment-variables)
     - [Outputs](advanced-usage.md#outputs)
@@ -333,6 +335,49 @@ steps:
 ```
 > Setting `check-latest` to `true` impacts performance as downloading `Python or PyPy` versions is slower than using cached versions.
 
+
+## Windows x64 CPython debug builds
+
+Set `windows-debug-build: true` to select a debug build of CPython on Windows. This selects different binaries; it does not turn on GitHub Actions debug logging. The default (`false`) preserves existing behavior. Use `architecture: x64` and specify a CPython version through `python-version` or a version file. Free-threaded CPython, PyPy, and GraalPy are not supported in debug mode.
+
+Debug mode requires a matching `win32` / `x64-debug` entry in the [versions manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json) or a preinstalled debug tool-cache entry. There is no fallback to a release build. The package must expose the actual debug interpreter as `python.exe` under `Python/<version>/x64-debug` in the tool cache. A release `python.exe` alongside `python_d.exe` does not meet this contract.
+
+`python-path` points to that `python.exe`, even when `update-environment: false`. The `python-version` output is unchanged, and dependency caches for debug and release builds are kept separate.
+
+## Windows CPython standard-library precompilation
+
+Set `windows-precompile-stdlib: true` to generate standard-library `.pyc` files at optimization levels 0, 1, and 2, similar to the Windows installer's [`CompileAll` option](https://github.com/python/cpython/blob/v3.14.11/Tools/msi/bundle/packagegroups/postinstall.wxs). This requires Windows x64, non-free-threaded CPython 3.9 or later, and a standard library in the selected installation's `Lib` directory. PyPy and GraalPy are not supported.
+
+Precompilation runs after Python is selected, whether it was just downloaded or found in the tool cache. It uses that installation's `python.exe`, even with `update-environment: false`. Like the Windows installer, it skips `site-packages` and intentionally invalid test fixtures, including files nested under excluded fixture directories. Valid bytecode is reused, but the operation can take extra setup time and disk space. The default (`false`) skips precompilation and does not remove existing bytecode. This option does not change the distribution or cache keys.
+
+Both inputs default to `false` and can be set independently:
+
+| `windows-debug-build` | `windows-precompile-stdlib` | Result |
+| --- | --- | --- |
+| `false` | `false` | Release build, no requested precompilation |
+| `false` | `true` | Release build with precompilation |
+| `true` | `false` | Debug build, no requested precompilation |
+| `true` | `true` | Debug build with precompilation |
+
+This matrix exercises all four combinations. Use a runner with a matching debug tool-cache entry or a manifest that provides the matching Windows debug distribution.
+
+```yaml
+jobs:
+  test:
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        debug: [false, true]
+        precompile: [false, true]
+    steps:
+      - uses: actions/setup-python@<version>
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+          windows-debug-build: ${{ matrix.debug }}
+          windows-precompile-stdlib: ${{ matrix.precompile }}
+      - run: python --version
+```
 
 ## Caching packages
 

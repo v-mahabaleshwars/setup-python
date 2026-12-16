@@ -35,6 +35,13 @@ inputs:
   freethreaded:
     description: "When 'true', use the freethreaded version of Python."
     default: false
+  windows-debug-build:
+    description: "Selects a Windows x64 CPython debug build. Requires a matching debug distribution."
+    default: false
+  windows-precompile-stdlib:
+    description: "When true, precompile the selected Windows CPython standard library into bytecode at optimization levels 0, 1 and 2."
+    required: false
+    default: false
   pip-version:
     description: "Used to specify the version of pip to install with the Python. Supported format: major[.minor][.patch]."
 outputs:

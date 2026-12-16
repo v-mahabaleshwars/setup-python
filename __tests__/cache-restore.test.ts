@@ -1,4 +1,6 @@
 import {jest, describe, it, expect, beforeEach, afterEach} from '@jest/globals';
+import * as fs from 'fs';
+import * as os from 'os';
 import {fileURLToPath} from 'url';
 import * as path from 'path';
 
@@ -283,38 +285,62 @@ virtualenvs.path = "{cache-dir}/virtualenvs"  # /Users/patrick/Library/Caches/py
       }
     );
 
-    it.each([
-      ['pip', '3.8.12', 'requirements-linux.txt'],
-      ['pip', '3.8.12', 'requirements.txt']
-    ])(
-      'Shouldn`t throw an error as there is a default file `pyproject.toml` to use when requirements.txt is not specified',
-      async (packageManager, pythonVersion, dependencyFile) => {
-        const cacheDistributor = getCacheDistributor(
-          packageManager,
-          pythonVersion,
-          dependencyFile
+    describe('pip dependency file fallback', () => {
+      let workspace: string;
+
+      beforeEach(() => {
+        workspace = fs.mkdtempSync(
+          path.join(os.tmpdir(), 'setup-python-cache-')
         );
-        await expect(cacheDistributor.restoreCache()).resolves.not.toThrow();
-      }
-    );
+        jest.spyOn(process, 'cwd').mockReturnValue(workspace);
+        jest.replaceProperty(process, 'env', {
+          ...process.env,
+          GITHUB_WORKSPACE: workspace
+        });
+      });
 
-    it.each([
-      ['pip', '3.8.12', 'requirements-linux.txt'],
-      ['pip', '3.8.12', 'requirements.txt']
-    ])(
-      'Should throw an error as there is no default file `pyproject.toml` to use when requirements.txt is not specified',
-      async (packageManager, pythonVersion, dependencyFile) => {
-        const cacheDistributor = getCacheDistributor(
-          packageManager,
-          pythonVersion,
-          dependencyFile
-        ) as any; // Widening PipCache | PipenvCache | PoetryCache type to any allow us to change private property on the cacheDistributor to test value: "**/pyprojecttest.toml"
+      afterEach(() => {
+        jest.restoreAllMocks();
+        fs.rmSync(workspace, {recursive: true});
+      });
 
-        cacheDistributor.cacheDependencyBackupPath = '**/pyprojecttest.toml';
+      it.each(['requirements-linux.txt', 'requirements.txt'])(
+        'uses a nested pyproject.toml when %s is missing',
+        async dependencyFile => {
+          const project = path.join(workspace, 'project');
+          fs.mkdirSync(project);
+          fs.copyFileSync(
+            path.join(__dirname, 'data', 'inner', 'pyproject.toml'),
+            path.join(project, 'pyproject.toml')
+          );
+          const cacheDistributor = getCacheDistributor(
+            'pip',
+            '3.8.12',
+            dependencyFile
+          );
 
-        await expect(cacheDistributor.restoreCache()).rejects.toThrow();
-      }
-    );
+          await cacheDistributor.restoreCache();
+
+          expect(restoreCacheSpy).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it.each(['requirements-linux.txt', 'requirements.txt'])(
+        'fails when neither %s nor pyproject.toml exists',
+        async dependencyFile => {
+          const cacheDistributor = getCacheDistributor(
+            'pip',
+            '3.8.12',
+            dependencyFile
+          );
+
+          await expect(cacheDistributor.restoreCache()).rejects.toThrow(
+            `No file in ${workspace} matched to [`
+          );
+          expect(restoreCacheSpy).not.toHaveBeenCalled();
+        }
+      );
+    });
   });
 
   describe('Dependencies changed', () => {

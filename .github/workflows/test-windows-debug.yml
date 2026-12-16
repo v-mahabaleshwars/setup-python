@@ -1,0 +1,150 @@
+name: Test Windows debug Python from fork
+
+on:
+  push:
+    branches:
+      - feature/precompiled-stdlib-debug-binaries
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: ${{ matrix.scenario }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: release-then-debug
+            mirror: windows-debug-mirror
+            first_arch: x64
+            first_debug: 'false'
+            second_arch: x64-debug
+            second_debug: 'true'
+          - scenario: debug-then-release
+            mirror: windows-debug-mirror
+            first_arch: x64-debug
+            first_debug: 'true'
+            second_arch: x64
+            second_debug: 'false'
+          - scenario: release-only
+            mirror: windows-release-only-mirror
+            first_arch: x64
+            first_debug: 'false'
+            second_arch: x64-debug
+            second_debug: 'true'
+
+    steps:
+      - name: Check out the action under test
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Start with an empty Python tool cache
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'python-debug-validation'
+          if (Test-Path -LiteralPath $cache) {
+            throw "Expected a new tool cache: $cache"
+          }
+          New-Item -ItemType Directory -Path $cache | Out-Null
+          "AGENT_TOOLSDIRECTORY=$cache" >> $env:GITHUB_ENV
+
+      - name: Install first variant
+        id: first
+        uses: ./
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+          windows-debug-build: ${{ matrix.first_debug }}
+          mirror: https://raw.githubusercontent.com/v-mahabaleshwars/python-versions/${{ matrix.mirror }}
+
+      - name: Verify the first selection
+        shell: pwsh
+        env:
+          FIRST_ARCH: ${{ matrix.first_arch }}
+          FIRST_DEBUG: ${{ matrix.first_debug }}
+          SECOND_ARCH: ${{ matrix.second_arch }}
+          SELECTED_PYTHON: ${{ steps.first.outputs.python-path }}
+        run: |
+          $root = Join-Path $env:AGENT_TOOLSDIRECTORY 'Python\3.14.11'
+          $expected = Join-Path $root "$env:FIRST_ARCH\python.exe"
+          if ($env:SELECTED_PYTHON -ne $expected -or (Get-Command python).Path -ne $expected) {
+            throw "Expected python-path and PATH to select $expected"
+          }
+          if (-not (Test-Path (Join-Path $root "$env:FIRST_ARCH.complete"))) {
+            throw "First variant did not write its completion marker"
+          }
+          if (Test-Path (Join-Path $root "$env:SECOND_ARCH.complete")) {
+            throw "Second variant was already cached"
+          }
+          python -I -c "import sys; assert sys.version_info[:3] == (3, 14, 11); assert hasattr(sys, 'gettotalrefcount') == (sys.argv[1] == 'true')" $env:FIRST_DEBUG
+          if ($LASTEXITCODE -ne 0) {
+            throw "Wrong version or build type for $expected"
+          }
+
+      - name: Request second variant
+        id: second
+        uses: ./
+        continue-on-error: ${{ matrix.scenario == 'release-only' }}
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+          windows-debug-build: ${{ matrix.second_debug }}
+          mirror: https://raw.githubusercontent.com/v-mahabaleshwars/python-versions/${{ matrix.mirror }}
+
+      - name: Verify missing debug does not fall back
+        if: matrix.scenario == 'release-only'
+        shell: pwsh
+        env:
+          OUTCOME: ${{ steps.second.outcome }}
+          SELECTED_PYTHON: ${{ steps.second.outputs.python-path }}
+        run: |
+          $root = Join-Path $env:AGENT_TOOLSDIRECTORY 'Python\3.14.11'
+          $release = Join-Path $root 'x64\python.exe'
+          if ($env:OUTCOME -ne 'failure' -or $env:SELECTED_PYTHON) {
+            throw "Debug request must fail without exporting python-path"
+          }
+          if ((Test-Path (Join-Path $root 'x64-debug')) -or
+              (Test-Path (Join-Path $root 'x64-debug.complete'))) {
+            throw "Missing debug package unexpectedly created a cache entry"
+          }
+          if ((Get-Command python).Path -ne $release -or
+              -not (Test-Path (Join-Path $root 'x64.complete'))) {
+            throw "Failed debug request disturbed the cached release build"
+          }
+
+      - name: Check out tests from the package build commit
+        if: matrix.scenario != 'release-only'
+        uses: actions/checkout@v7
+        with:
+          repository: v-mahabaleshwars/python-versions
+          ref: 863463205f73c2c31ff66f70ce62b13fa1a166a4
+          path: package-tests
+          submodules: true
+          persist-credentials: false
+
+      - name: Verify coexistence and the selected interpreter
+        if: matrix.scenario != 'release-only'
+        shell: pwsh
+        working-directory: package-tests/tests
+        env:
+          SELECTED_PYTHON: ${{ steps.second.outputs.python-path }}
+          SELECTED_ARCH: ${{ matrix.second_arch }}
+          PEER_ARCH: ${{ matrix.first_arch }}
+        run: |
+          $env:RUNNER_TOOL_CACHE = $env:AGENT_TOOLSDIRECTORY
+          Install-Module Pester -Force -Scope CurrentUser -SkipPublisherCheck
+          Import-Module Pester
+          $container = New-PesterContainer -Path './python-tests.ps1' -Data @{
+            Version = '3.14.11'
+            Platform = 'win32'
+            Architecture = $env:SELECTED_ARCH
+            WindowsPeerArch = $env:PEER_ARCH
+            PythonPath = $env:SELECTED_PYTHON
+          }
+          $result = Invoke-Pester -Container $container -PassThru
+          if ($result.FailedCount -gt 0 -or $result.PassedCount -eq 0) {
+            throw "Python package validation failed"
+          }

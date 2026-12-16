@@ -63,6 +63,12 @@ Pull requests are the easiest way to contribute changes to git repos at GitHub. 
 - To lint the code, **you need to run the `lint:fix` script**
 - To transpile source code to `javascript` we use [NCC](https://github.com/vercel/ncc). **It is very important to run the `build` script after making changes**, otherwise your changes will not get into the final `javascript` build
 
+**Windows x64 CPython debug builds:**
+
+`windows-debug-build` defaults to `false` and preserves release selection. With it enabled, the action looks for a matching `win32` / `x64-debug` manifest entry or a preinstalled debug tool-cache entry. Downloaded packages use the usual `setup.ps1` flow and must populate `Python/<version>/x64-debug` in the tool cache with the actual debug interpreter named `python.exe`. A release `python.exe` next to `python_d.exe` does not meet the contract.
+
+The action checks that `python.exe` is present; the package is responsible for making it a debug build. Regenerate the checked-in action bundle before testing the action. Linux builds and mocked Windows tests do not verify a real Windows debug package.
+
 **Learn more about how to implement tests:**
 
 Adding or changing tests is an integral part of making a change to the code. 
