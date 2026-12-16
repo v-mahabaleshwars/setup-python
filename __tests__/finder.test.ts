@@ -81,6 +81,7 @@ jest.unstable_mockModule('../src/install-python.js', () => ({
 
 // Dynamic imports after mocking
 const core = await import('@actions/core');
+const exec = await import('@actions/exec');
 const tc = await import('@actions/tool-cache');
 const finder = await import('../src/find-python.js');
 const installer = await import('../src/install-python.js');
@@ -109,6 +110,7 @@ describe('Windows x64 CPython debug builds', () => {
   };
   const previousToolCache = process.env.RUNNER_TOOL_CACHE;
   let cacheDir: string;
+  let platformFinder: typeof finder;
   let useCpythonVersion: typeof finder.useCpythonVersion;
 
   async function loadFinder(platform: NodeJS.Platform) {
@@ -119,7 +121,8 @@ describe('Windows x64 CPython debug builds', () => {
     });
     try {
       await jest.isolateModulesAsync(async () => {
-        ({useCpythonVersion} = await import('../src/find-python.js'));
+        platformFinder = await import('../src/find-python.js');
+        ({useCpythonVersion} = platformFinder);
       });
     } finally {
       Object.defineProperty(process, 'platform', descriptor);
@@ -135,7 +138,7 @@ describe('Windows x64 CPython debug builds', () => {
   }
 
   beforeEach(async () => {
-    cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-python-debug-'));
+    cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-python debug '));
     process.env.RUNNER_TOOL_CACHE = cacheDir;
     await loadFinder('win32');
     jest.spyOn(os, 'platform').mockReturnValue('win32');
@@ -248,6 +251,176 @@ describe('Windows x64 CPython debug builds', () => {
       expect(tc.getManifestFromRepo).not.toHaveBeenCalled();
     }
   );
+
+  describe('standard-library precompilation', () => {
+    const compiler = jest.mocked(exec.getExecOutput);
+
+    function addStdlib(installDir: string) {
+      const libDir = path.join(installDir, 'Lib');
+      fs.mkdirSync(libDir);
+      fs.writeFileSync(path.join(libDir, 'compileall.py'), '');
+      return libDir;
+    }
+
+    function prepare(debug = false, precompile = true, checkLatest = false) {
+      return platformFinder.prepareCpythonVersion(
+        version,
+        'x64',
+        checkLatest,
+        false,
+        false,
+        debug,
+        precompile
+      );
+    }
+
+    beforeEach(() => {
+      compiler.mockResolvedValue({exitCode: 0, stdout: '', stderr: ''});
+    });
+
+    it.each([
+      ['x64', false],
+      ['x64-debug', true]
+    ])(
+      'precompiles a fresh %s installation with check-latest',
+      async (arch, debug) => {
+        jest
+          .mocked(installer.installCpythonFromRelease)
+          .mockImplementation(async ({files}) => {
+            addStdlib(cachePython(files[0].arch));
+          });
+        const prepared = await prepare(debug, true, true);
+        const installDir = path.join(cacheDir, 'Python', version, arch);
+        const executable = path.join(installDir, 'python.exe');
+        expect(tc.getManifestFromRepo).toHaveBeenCalled();
+        expect(installer.installCpythonFromRelease).toHaveBeenCalledTimes(1);
+        expect(compiler).toHaveBeenCalledWith(
+          `"${executable}"`,
+          [
+            '-I',
+            '-S',
+            '-B',
+            '-X',
+            'utf8',
+            '-c',
+            expect.any(String),
+            path.join(installDir, 'Lib')
+          ],
+          expect.objectContaining({cwd: installDir})
+        );
+        expect(core.setOutput).not.toHaveBeenCalled();
+
+        await platformFinder.configureCpythonVersion(prepared, false);
+        expect(core.setOutput).toHaveBeenCalledWith('python-path', executable);
+        expect(core.setOutput).toHaveBeenCalledWith('python-version', version);
+        expect(core.addPath).not.toHaveBeenCalled();
+        expect(core.exportVariable).not.toHaveBeenCalled();
+      }
+    );
+
+    it('can enable and then disable precompilation on a cached installation', async () => {
+      const libDir = addStdlib(cachePython('x64'));
+      const bytecode = path.join(
+        libDir,
+        '__pycache__',
+        'compileall.cpython-313.opt-2.pyc'
+      );
+      compiler.mockImplementation(async () => {
+        fs.mkdirSync(path.dirname(bytecode));
+        fs.writeFileSync(bytecode, 'compiled bytecode');
+        return {exitCode: 0, stdout: '', stderr: ''};
+      });
+
+      await prepare(false, false);
+      expect(compiler).not.toHaveBeenCalled();
+      expect(fs.existsSync(bytecode)).toBe(false);
+      await prepare();
+      await prepare(false, false);
+
+      expect(compiler).toHaveBeenCalledTimes(1);
+      expect(fs.readFileSync(bytecode, 'utf8')).toBe('compiled bytecode');
+      expect(installer.installCpythonFromRelease).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['missing Lib', 'standard-library directory'],
+      ['empty Lib', 'does not provide compileall.py'],
+      ['linked Lib', 'standard-library directory'],
+      ['missing python.exe', 'regular Python executable']
+    ])('fails before running Python for %s', async (fixture, message) => {
+      const installDir = cachePython(
+        'x64',
+        fixture === 'missing python.exe' ? 'python_d.exe' : 'python.exe'
+      );
+      if (fixture === 'empty Lib') {
+        fs.mkdirSync(path.join(installDir, 'Lib'));
+      } else if (fixture === 'linked Lib') {
+        const target = addStdlib(cachePython('x64-debug'));
+        fs.symlinkSync(target, path.join(installDir, 'Lib'), 'junction');
+      }
+
+      await expect(prepare()).rejects.toThrow(message);
+      expect(compiler).not.toHaveBeenCalled();
+      expect(core.setOutput).not.toHaveBeenCalled();
+    });
+
+    it('preserves compiler diagnostics and the installation on failure', async () => {
+      const installDir = cachePython('x64');
+      addStdlib(installDir);
+      compiler.mockResolvedValue({
+        exitCode: 1,
+        stdout: 'Could not precompile compileall.py.',
+        stderr: 'PermissionError: Access is denied'
+      });
+
+      await expect(prepare()).rejects.toThrow(
+        /exit code 1[\s\S]+Could not precompile compileall\.py[\s\S]+PermissionError: Access is denied/
+      );
+      expect(core.setOutput).not.toHaveBeenCalled();
+      expect(core.addPath).not.toHaveBeenCalled();
+      expect(fs.existsSync(`${installDir}.complete`)).toBe(true);
+    });
+
+    it.each([
+      ['linux', 'x64', [version], false, 'requires Windows'],
+      ['win32', 'arm64', [version], false, 'architecture x64'],
+      ['win32', 'x64', [version], true, 'free-threaded'],
+      ['win32', 'x64', [version, '3.14t'], false, 'free-threaded'],
+      ['win32', 'x64', [version, '3.8'], false, 'CPython 3.9 or later']
+    ] as const)(
+      'rejects unsupported precompilation requests (%s, %s, %s, %s)',
+      async (platform, arch, versions, freethreaded, message) => {
+        if (platform !== 'win32') await loadFinder(platform);
+        expect(() =>
+          platformFinder.validateWindowsPrecompileRequest(
+            [...versions],
+            arch,
+            freethreaded,
+            false
+          )
+        ).toThrow(message);
+        expect(installer.installCpythonFromRelease).not.toHaveBeenCalled();
+      }
+    );
+
+    it('does not install an unsupported manifest match for a broad version range', async () => {
+      jest
+        .mocked(tc.getManifestFromRepo)
+        .mockResolvedValue([{...release, version: '3.8.20'}]);
+      await expect(
+        platformFinder.prepareCpythonVersion(
+          '3',
+          'x64',
+          true,
+          false,
+          false,
+          false,
+          true
+        )
+      ).rejects.toThrow("requires CPython 3.9 or later; resolved '3.8.20'");
+      expect(installer.installCpythonFromRelease).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('Finder tests', () => {

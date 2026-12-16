@@ -6,6 +6,7 @@ import {IS_WINDOWS, IS_LINUX, getOSInfo} from './utils.js';
 import * as semver from 'semver';
 
 import * as installer from './install-python.js';
+import {precompileWindowsStdlib} from './precompile-stdlib.js';
 
 import * as core from '@actions/core';
 import * as tc from '@actions/tool-cache';
@@ -62,6 +63,78 @@ export async function useCpythonVersion(
   freethreaded: boolean,
   debugBuild = false
 ): Promise<InstalledVersion> {
+  const prepared = await prepareCpythonVersion(
+    version,
+    architecture,
+    checkLatest,
+    allowPreReleases,
+    freethreaded,
+    debugBuild
+  );
+  return configureCpythonVersion(prepared, updateEnvironment);
+}
+
+const PRECOMPILE_VERSION_RANGE = '>=3.9.0-0';
+const PRECOMPILE_VERSION_ERROR =
+  'windows-precompile-stdlib requires CPython 3.9 or later';
+
+export function validateWindowsPrecompileRequest(
+  versions: string[],
+  architecture: string,
+  freethreaded: boolean,
+  allowPreReleases: boolean
+) {
+  if (!IS_WINDOWS || architecture !== 'x64') {
+    throw new Error(
+      'windows-precompile-stdlib requires Windows and architecture x64.'
+    );
+  }
+  for (const spec of versions) {
+    const version = desugarVersion(spec);
+    if (freethreaded || version.freethreaded) {
+      throw new Error(
+        'windows-precompile-stdlib does not support free-threaded CPython.'
+      );
+    }
+    const range = pythonVersionToSemantic(version.version, allowPreReleases);
+    if (
+      !semver.validRange(range) ||
+      !semver.intersects(range, PRECOMPILE_VERSION_RANGE, {
+        includePrerelease: true
+      })
+    ) {
+      throw new Error(`${PRECOMPILE_VERSION_ERROR}; got '${spec}'.`);
+    }
+  }
+}
+
+function validatePrecompileVersion(version: string) {
+  if (
+    !semver.satisfies(version, PRECOMPILE_VERSION_RANGE, {
+      includePrerelease: true
+    })
+  ) {
+    throw new Error(`${PRECOMPILE_VERSION_ERROR}; resolved '${version}'.`);
+  }
+}
+
+export async function prepareCpythonVersion(
+  version: string,
+  architecture: string,
+  checkLatest: boolean,
+  allowPreReleases: boolean,
+  freethreaded: boolean,
+  debugBuild: boolean,
+  precompileStdlib = false
+): Promise<PreparedCpython> {
+  if (precompileStdlib) {
+    validateWindowsPrecompileRequest(
+      [version],
+      architecture,
+      freethreaded,
+      allowPreReleases
+    );
+  }
   let manifest: tc.IToolRelease[] | null = null;
   const {version: desugaredVersionSpec, freethreaded: versionFreethreaded} =
     desugarVersion(version);
@@ -134,6 +207,9 @@ export async function useCpythonVersion(
     );
 
     if (foundRelease && foundRelease.files && foundRelease.files.length > 0) {
+      if (precompileStdlib) {
+        validatePrecompileVersion(foundRelease.version);
+      }
       core.info(`Version ${semanticVersionSpec} is available for downloading`);
       await installer.installCpythonFromRelease(foundRelease);
 
@@ -166,10 +242,9 @@ export async function useCpythonVersion(
     throw new Error(msg.join(os.EOL));
   }
 
-  const _binDir = binDir(installDir);
   const binaryExtension = IS_WINDOWS ? '.exe' : '';
   const pythonPath = path.join(
-    IS_WINDOWS ? installDir : _binDir,
+    IS_WINDOWS ? installDir : binDir(installDir),
     `python${binaryExtension}`
   );
   if (
@@ -180,6 +255,23 @@ export async function useCpythonVersion(
       `The Windows x64 CPython debug build is missing ${pythonPath}.`
     );
   }
+  if (debugBuild || precompileStdlib) {
+    core.info(
+      `Selected Windows x64 CPython ${versionFromPath(installDir)} (${architecture}): ${pythonPath}`
+    );
+  }
+  if (precompileStdlib) {
+    validatePrecompileVersion(versionFromPath(installDir));
+    await precompileWindowsStdlib(pythonPath);
+  }
+  return {installDir, pythonPath, architecture, freethreaded};
+}
+
+export async function configureCpythonVersion(
+  {installDir, pythonPath, architecture, freethreaded}: PreparedCpython,
+  updateEnvironment: boolean
+): Promise<InstalledVersion> {
+  const _binDir = binDir(installDir);
   if (updateEnvironment) {
     core.exportVariable('pythonLocation', installDir);
     core.exportVariable('PKG_CONFIG_PATH', installDir + '/lib/pkgconfig');
@@ -300,6 +392,13 @@ function versionFromPath(installDir: string) {
 interface InstalledVersion {
   impl: string;
   version: string;
+}
+
+interface PreparedCpython {
+  installDir: string;
+  pythonPath: string;
+  architecture: string;
+  freethreaded: boolean;
 }
 
 /**

@@ -111,16 +111,20 @@ async function run() {
     const allowPreReleases = core.getBooleanInput('allow-prereleases');
     const freethreaded = core.getBooleanInput('freethreaded');
     const debugBuild = core.getBooleanInput('windows-debug-build');
+    const precompileStdlib = core.getBooleanInput('windows-precompile-stdlib');
 
     if (
-      debugBuild &&
+      (debugBuild || precompileStdlib) &&
       (!versions.length ||
         versions.some(
           version => isPyPyVersion(version) || isGraalPyVersion(version)
         ))
     ) {
+      const input = debugBuild
+        ? 'windows-debug-build'
+        : 'windows-precompile-stdlib';
       throw new Error(
-        'windows-debug-build requires at least one CPython version and does not support PyPy or GraalPy.'
+        `${input} requires at least one CPython version and does not support PyPy or GraalPy.`
       );
     }
 
@@ -128,8 +132,34 @@ async function run() {
       let pythonVersion = '';
       const arch: string = core.getInput('architecture') || os.arch();
       const updateEnvironment = core.getBooleanInput('update-environment');
+      if (precompileStdlib) {
+        finder.validateWindowsPrecompileRequest(
+          versions,
+          arch,
+          freethreaded,
+          allowPreReleases
+        );
+      }
       core.startGroup('Installed versions');
-      for (const version of versions) {
+      const prepared = [];
+      if (precompileStdlib) {
+        // Do not publish outputs for any version until all requested compilations succeed.
+        for (const version of versions) {
+          prepared.push(
+            await finder.prepareCpythonVersion(
+              version,
+              arch,
+              checkLatest,
+              allowPreReleases,
+              freethreaded,
+              debugBuild,
+              true
+            )
+          );
+        }
+        core.info('Standard-library precompilation completed successfully');
+      }
+      for (const [index, version] of versions.entries()) {
         if (isPyPyVersion(version)) {
           warnIfMirrorUnsupported(version);
           const installed = await finderPyPy.findPyPyVersion(
@@ -160,15 +190,20 @@ async function run() {
               'The support for python 2.7 was removed on June 19, 2023. Related issue: https://github.com/actions/setup-python/issues/672'
             );
           }
-          const installed = await finder.useCpythonVersion(
-            version,
-            arch,
-            updateEnvironment,
-            checkLatest,
-            allowPreReleases,
-            freethreaded,
-            debugBuild
-          );
+          const installed = precompileStdlib
+            ? await finder.configureCpythonVersion(
+                prepared[index],
+                updateEnvironment
+              )
+            : await finder.useCpythonVersion(
+                version,
+                arch,
+                updateEnvironment,
+                checkLatest,
+                allowPreReleases,
+                freethreaded,
+                debugBuild
+              );
           pythonVersion = installed.version;
           core.info(`Successfully set up ${installed.impl} (${pythonVersion})`);
         }
