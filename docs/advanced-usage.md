@@ -348,7 +348,7 @@ Debug mode requires a matching `win32` / `x64-debug` entry in the [versions mani
 
 Set `windows-precompile-stdlib: true` to generate standard-library `.pyc` files at optimization levels 0, 1, and 2, similar to the Windows installer's [`CompileAll` option](https://github.com/python/cpython/blob/v3.14.11/Tools/msi/bundle/packagegroups/postinstall.wxs). This requires Windows x64, non-free-threaded CPython 3.9 or later, and a standard library in the selected installation's `Lib` directory. PyPy and GraalPy are not supported.
 
-Precompilation runs after Python is selected, whether it was just downloaded or found in the tool cache. It uses that installation's `python.exe`, even with `update-environment: false`, and does not compile `site-packages`. Valid bytecode is reused, but the operation can take extra setup time and disk space. The default (`false`) skips precompilation and does not remove existing bytecode. This option does not change the distribution or cache keys.
+Precompilation runs after Python is selected, whether it was just downloaded or found in the tool cache. It uses that installation's `python.exe`, even with `update-environment: false`. Like the Windows installer, it skips `site-packages` and intentionally invalid test fixtures, including files nested under excluded fixture directories. Valid bytecode is reused, but the operation can take extra setup time and disk space. The default (`false`) skips precompilation and does not remove existing bytecode. This option does not change the distribution or cache keys.
 
 Both inputs default to `false` and can be set independently:
 

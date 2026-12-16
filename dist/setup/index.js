@@ -101576,8 +101576,10 @@ while pending:
     cache_dir = directory / "__pycache__"
     for source in directory.iterdir():
         name = source.name.lower()
-        if name in ("site-packages", "__pycache__") or (
-            name == "scripts" and directory.name.lower() == "venv"
+        if (
+            name in ("site-packages", "__pycache__")
+            or (name == "scripts" and directory.name.lower() == "venv")
+            or any(pattern in name for pattern in ("bad_coding", "badsyntax", "py2_"))
         ):
             continue
         source_entry = source.lstat()
@@ -101586,9 +101588,7 @@ while pending:
         if stat.S_ISDIR(source_entry.st_mode):
             pending.append(source)
             continue
-        if not stat.S_ISREG(source_entry.st_mode) or source.suffix != ".py" or any(
-            pattern in name for pattern in ("bad_coding", "badsyntax", "py2_")
-        ):
+        if not stat.S_ISREG(source_entry.st_mode) or source.suffix != ".py":
             continue
         cache_entry = entry_at(cache_dir)
         if cache_entry is not None and (is_link(cache_entry) or not stat.S_ISDIR(cache_entry.st_mode)):

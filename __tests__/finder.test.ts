@@ -64,6 +64,7 @@ jest.unstable_mockModule('@actions/tool-cache', () => ({
   getManifestFromRepo: jest.fn()
 }));
 
+const realExec = await import('@actions/exec');
 jest.unstable_mockModule('@actions/exec', () => ({
   exec: jest.fn(),
   getExecOutput: jest.fn()
@@ -138,7 +139,9 @@ describe('Windows x64 CPython debug builds', () => {
   }
 
   beforeEach(async () => {
-    cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-python debug '));
+    cacheDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'setup-python badsyntax ')
+    );
     process.env.RUNNER_TOOL_CACHE = cacheDir;
     await loadFinder('win32');
     jest.spyOn(os, 'platform').mockReturnValue('win32');
@@ -379,6 +382,124 @@ describe('Windows x64 CPython debug builds', () => {
       expect(core.setOutput).not.toHaveBeenCalled();
       expect(core.addPath).not.toHaveBeenCalled();
       expect(fs.existsSync(`${installDir}.complete`)).toBe(true);
+    });
+
+    describe('compiler fixture exclusions', () => {
+      const python = process.platform === 'win32' ? 'python' : 'python3';
+      let libDir: string;
+
+      function writeSource(relativePath: string, source: string) {
+        const file = path.join(libDir, relativePath);
+        fs.mkdirSync(path.dirname(file), {recursive: true});
+        fs.writeFileSync(file, source);
+        return file;
+      }
+
+      function linkOutside(link: string) {
+        const outside = path.join(cacheDir, 'outside');
+        fs.mkdirSync(outside);
+        fs.symlinkSync(outside, link, 'junction');
+        return outside;
+      }
+
+      beforeEach(() => {
+        libDir = addStdlib(cachePython('x64'));
+        compiler.mockImplementation((_, args = [], options) => {
+          const [script, selectedLib] = args.slice(-2);
+          // Give the embedded compiler a disposable Lib tree and real compileall.
+          const fixture = `
+import shutil
+import sys
+import sysconfig
+from pathlib import Path
+
+lib = Path(sys.argv[1])
+stdlib = Path(sysconfig.get_path("stdlib"))
+shutil.copyfile(stdlib / "compileall.py", lib / "compileall.py")
+(lib / "encodings").mkdir()
+shutil.copyfile(stdlib / "encodings" / "__init__.py", lib / "encodings" / "__init__.py")
+sys.path.insert(0, str(lib))
+get_path = sysconfig.get_path
+sysconfig.get_path = lambda name: str(lib) if name == "stdlib" else get_path(name)
+`;
+          return realExec.getExecOutput(
+            python,
+            [...args.slice(0, -2), fixture + script, selectedLib],
+            options
+          );
+        });
+      });
+
+      it('skips nested invalid fixtures and compiles neighboring modules at all levels', async () => {
+        const data = 'test/test_lazy_import/data';
+        const excluded = [
+          writeSource(
+            `${data}/badsyntax/lazy_class_body.py`,
+            'class Fixture:\n    lazy import json\n'
+          ),
+          ...[
+            `${data}/Bad_Coding/invalid.py`,
+            `${data}/PY2_fixtures/invalid.py`,
+            'test/BAD_CODING_fixture.py',
+            'test/BadSyntax_fixture.py',
+            'test/PY2_fixture.py',
+            'Site-Packages/dependency.py',
+            'venv/Scripts/template.py',
+            '__pycache__/invalid.py'
+          ].map(file => writeSource(file, 'invalid = (\n'))
+        ];
+        const outside = linkOutside(path.join(libDir, 'linked_sources'));
+        fs.writeFileSync(path.join(outside, 'invalid.py'), 'invalid = (\n');
+        const valid = writeSource(
+          `${data}/valid/neighbor.py`,
+          '"""docstring marker"""\nassert False, "assert marker"\n'
+        );
+
+        await prepare();
+
+        for (const file of excluded) {
+          expect(
+            fs.existsSync(path.join(path.dirname(file), '__pycache__'))
+          ).toBe(false);
+        }
+        expect(fs.readdirSync(outside)).toEqual(['invalid.py']);
+        const verifyBytecode = `
+from importlib.machinery import SourcelessFileLoader
+from importlib.util import cache_from_source
+import sys
+
+for level in (0, 1, 2):
+    cache = cache_from_source(sys.argv[1], optimization=level or "")
+    code = SourcelessFileLoader("neighbor", cache).get_code("neighbor")
+    assert ("assert marker" in code.co_consts) == (level == 0)
+    assert ("docstring marker" in code.co_consts) == (level < 2)
+`;
+        const {exitCode, stderr} = await realExec.getExecOutput(
+          python,
+          ['-I', '-S', '-B', '-c', verifyBytecode, valid],
+          {silent: true, ignoreReturnCode: true}
+        );
+        expect({exitCode, stderr}).toEqual({exitCode: 0, stderr: ''});
+      });
+
+      it('still reports a syntax error outside the excluded locations', async () => {
+        writeSource('test/ordinary/broken_module.py', 'invalid = (\n');
+
+        await expect(prepare()).rejects.toThrow(
+          /Error compiling .*broken_module\.py[\s\S]+SyntaxError[\s\S]+Could not precompile .*broken_module\.py at optimization level 0/
+        );
+      });
+
+      it('still rejects a linked bytecode destination', async () => {
+        const source = writeSource('test/ordinary/module.py', 'value = 1\n');
+        const destination = path.join(path.dirname(source), '__pycache__');
+        const outside = linkOutside(destination);
+
+        await expect(prepare()).rejects.toThrow(
+          /Unsafe bytecode directory: .*ordinary[/\\]__pycache__/
+        );
+        expect(fs.readdirSync(outside)).toEqual([]);
+      });
     });
 
     it.each([
